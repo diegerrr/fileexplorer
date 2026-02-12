@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Local File Explorer Advanced</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background:#f3f4f6; overflow:hidden; }
+  #explorer {
+    display:flex; flex-wrap:wrap; gap:16px;
+    padding:16px; height:calc(100vh - 120px);
+    overflow-y:auto; position:relative;
+  }
+  .file-item {
+    width:100px; text-align:center;
+    user-select:none; cursor:pointer;
+  }
+  .file-item.dragover { background:rgba(0,0,0,0.1); border-radius:8px; }
+  .file-item:hover { background:rgba(0,0,0,0.05); border-radius:8px; }
+  .file-icon { font-size:48px; }
+  #toolbar { background:white; padding:10px;
+    box-shadow:0 2px 4px rgba(0,0,0,0.1);
+    display:flex; flex-wrap:wrap; gap:10px; align-items:center;
+  }
+</style>
+</head>
+<body>
+  <div id="toolbar">
+    <button id="openFolderBtn" class="bg-blue-500 hover:bg-blue-600 text-white px-3 py-1 rounded">Open Folder</button>
+    <button id="goBackBtn" class="bg-gray-500 hover:bg-gray-600 text-white px-3 py-1 rounded" disabled>Back</button>
+    <input id="pathInput" type="text" placeholder="Path..." class="border px-2 py-1 rounded w-64">
+    <button id="goPathBtn" class="bg-green-500 hover:bg-green-600 text-white px-3 py-1 rounded">Go</button>
+    <input id="searchInput" type="text" placeholder="Search..." class="border px-2 py-1 rounded flex-1">
+  </div>
+  <div id="explorer"></div>
+
+<script>
+const explorer = document.getElementById('explorer');
+const openFolderBtn = document.getElementById('openFolderBtn');
+const goBackBtn = document.getElementById('goBackBtn');
+const pathInput = document.getElementById('pathInput');
+const goPathBtn = document.getElementById('goPathBtn');
+const searchInput = document.getElementById('searchInput');
+
+let folderStack = [];
+let currentEntries = [];
+
+openFolderBtn.onclick = async ()=>{
+  const handle = await window.showDirectoryPicker();
+  folderStack = [handle];
+  await showFiles(handle);
+};
+
+goBackBtn.onclick = async ()=>{
+  if(folderStack.length>1){
+    folderStack.pop();
+    await showFiles(folderStack.at(-1));
+  }
+};
+
+goPathBtn.onclick = async ()=>{
+  const path = pathInput.value.trim();
+  if(!path) return;
+  // Browser security: cannot open arbitrary path, so prompt user.
+  alert("Browsers can’t open system paths directly.\nSelect folder manually once for access.");
+};
+
+searchInput.oninput = ()=> filterFiles(searchInput.value);
+
+async function showFiles(handle){
+  goBackBtn.disabled = folderStack.length<=1;
+  pathInput.value = folderStack.map(f=>f.name).join('/');
+  explorer.innerHTML='';
+  currentEntries=[];
+
+  for await(const entry of handle.values()) currentEntries.push(entry);
+  currentEntries.sort((a,b)=>a.kind.localeCompare(b.kind)||a.name.localeCompare(b.name));
+
+  renderEntries(currentEntries);
+}
+
+function renderEntries(list){
+  explorer.innerHTML='';
+  for(const entry of list){
+    const div=document.createElement('div');
+    div.className='file-item';
+    div.draggable=true;
+    div.innerHTML=`<div class="file-icon">${entry.kind==='directory'?'📁':'📄'}</div>
+                   <div class="truncate text-sm">${entry.name}</div>`;
+    div.addEventListener('click',async()=>{
+      if(entry.kind==='directory'){
+        folderStack.push(entry);
+        await showFiles(entry);
+      }else{
+        const file=await entry.getFile();
+        alert(`File: ${file.name}\nSize: ${(file.size/1024).toFixed(1)} KB`);
+      }
+    });
+
+    // Drag start
+    div.addEventListener('dragstart',e=>{
+      e.dataTransfer.setData('text/plain',entry.name);
+      e.dataTransfer.effectAllowed='move';
+      div.classList.add('opacity-50');
+    });
+    div.addEventListener('dragend',()=>div.classList.remove('opacity-50'));
+
+    // Drop targets for folders
+    if(entry.kind==='directory'){
+      div.addEventListener('dragover',e=>{
+        e.preventDefault();
+        div.classList.add('dragover');
+      });
+      div.addEventListener('dragleave',()=>div.classList.remove('dragover'));
+      div.addEventListener('drop',async e=>{
+        e.preventDefault();
+        div.classList.remove('dragover');
+        const fileName=e.dataTransfer.getData('text/plain');
+        const srcFolder=folderStack.at(-1);
+        const srcFile=await srcFolder.getFileHandle(fileName);
+        const file=await srcFile.getFile();
+        const destHandle=await entry.getFileHandle(fileName,{create:true});
+        const writable=await destHandle.createWritable();
+        await writable.write(await file.arrayBuffer());
+        await writable.close();
+        await srcFolder.removeEntry(fileName);
+        await showFiles(srcFolder);
+      });
+    }
+
+    explorer.appendChild(div);
+  }
+}
+
+function filterFiles(q){
+  q=q.toLowerCase();
+  const filtered=currentEntries.filter(e=>e.name.toLowerCase().includes(q));
+  renderEntries(filtered);
+}
+</script>
+</body>
+</html>
